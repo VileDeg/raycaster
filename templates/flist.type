@@ -1,0 +1,37 @@
+===
+%...% - marks the variable name
+^ - uppercase variable name
+===
+
+#ifndef %^Type%_H
+#define %^Type%_H
+
+typedef struct %Type% {
+    %DataType% data;
+    struct %Type%* next;
+} %Type%;
+
+typedef void (*DestroyFn)(%DataType%*);
+
+
+%Type%* %pref%create() {
+    return malloc(sizeof(Flist));
+}
+
+void %pref%destroy(Flist* head, DestroyFn destroy) {
+    destroy(&head->data);
+    while(head->next) {
+        head = head->next;
+    }
+}
+
+Flist* %pref%push_back(Flist* head, DataType data) {
+    while(head->next) {
+        head = head->next;
+    }
+    head->next = malloc(sizeof(Flist));
+    head->next->data = data;
+    return head->next;
+}
+
+#endif // %^Type%_H
