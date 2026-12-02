@@ -1,18 +1,42 @@
 #include <stdio.h>
-#include<stdarg.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <assert.h>
 #include <errno.h>
 #include <time.h>
 
-#include "glad/glad.h"
-#include "GLFW/glfw3.h"
+#include <glad/glad.h>
+#include <glad/glad.c>
+
+#include <GLFW/glfw3.h>
 
 #include "vec2.h"
 
 #include "texture_buffer.h"
 #include "game_map.h"
+
+#include <common/logging.h>
+#include <common/overrides.h>
+
+
+#define RAYC_HARDEN
+
+#ifdef RAYC_HARDEN
+void* malloc_safe(size_t size) {
+    void* ptr = malloc(size);
+    if(!ptr) {
+        static char buf[128] = { '\0' };
+        strerror_s(buf, 128, errno);
+        LOG_FATAL("malloc failed: %s", buf);
+        perror("malloc failed");
+        exit(1);
+    }
+    return ptr;
+}
+
+#define malloc(_Size) malloc_safe(_Size) 
+#endif
 
 VEC2_DEF(f, float)
 VEC2_DEF(i, int)
@@ -128,12 +152,6 @@ static Vec2i s_Screen_resolution;
 static float s_Horizontal_fov = DEFAULT_FOV; // degrees
 static float s_Vertical_fov = DEFAULT_FOV;
 
-// TODO: use log level supplied from CLI arguments
-#define LOG(_Type, _Format, ...) printf("[%s]: %s: " _Format "\n", __func__, _Type, __VA_ARGS__)
-
-#define LOG_WARN(_Format, ...) LOG("WARNING", _Format, __VA_ARGS__)
-#define LOG_ERR(_Format, ...)  LOG("ERROR",   _Format, __VA_ARGS__)
-#define LOG_INFO(_Format, ...) LOG("INFO",    _Format, __VA_ARGS__)
 
 
 /* 
@@ -427,6 +445,153 @@ static void drawPlayer(Vec2f player_pos_pixel_space)
 }
 #endif
 
+
+enum MHistoryType {
+    INT
+};
+
+typedef struct {
+    void* data;
+} MHistory;
+
+
+#define HMAP_SIZE 1001
+
+typedef MHistory ValueType;
+typedef const char* KeyType;
+typedef uint32_t HashType;
+
+typedef struct {
+    ValueType value;
+    HashType key_hash;
+} DataType;
+
+
+typedef struct Flist {
+    DataType data;
+    struct Flist* next;
+} Flist;
+
+
+typedef struct {
+    Flist* data[HMAP_SIZE];
+
+} Hmap;
+
+//typedef struct {
+//    Hmap* map;
+//    Flist* data;
+//
+//} HmapIterator;
+
+
+// TODO: make fixed size?
+HashType hmaps_hash(KeyType key, size_t size) {
+    uint32_t hash = 0x811c9dc5;
+    static const uint32_t prime = 0x1000193;
+
+    for(int i = 0; i < size; ++i) {
+        uint8_t value = key[i];
+        hash = hash ^ value;
+        hash *= prime;
+    }
+
+    return hash;
+}
+
+Hmap* hmaps_create() {
+    Hmap* map = malloc(sizeof(Hmap));
+    memset(map->data, 0, HMAP_SIZE * sizeof(Flist*));
+    return map;
+}
+
+
+ValueType* hmaps_get(Hmap* map, KeyType key, size_t size) {
+    HashType key_hash = hmaps_hash(key, size);
+
+    Flist* current = map->data[key_hash % HMAP_SIZE];
+    while(current) {
+        if(current->data.key_hash == key_hash) {
+            return &current->data.value;
+        }
+        current = current->next;
+    }
+    return NULL;
+}
+
+void hmaps_store(Hmap* map, KeyType key, size_t size, ValueType value) {
+    HashType key_hash = hmaps_hash(key, size);
+    Flist** slot = &map->data[key_hash % HMAP_SIZE];
+    if(*slot) {
+        Flist* current = *slot;
+        while(current->next) {
+            current = current->next;
+        }
+        Flist* tail = malloc(sizeof(Flist));
+        tail->data = (DataType){ value, key_hash };
+        tail->next = NULL;
+
+        current->next = tail;
+    } else {
+        *slot = malloc(sizeof(Flist));
+        Flist* tail = *slot;
+        tail->data = (DataType){ value, key_hash };
+        tail->next = NULL;
+    }
+}
+
+//HmapIterator* hmaps_get_iterator(Hmap* map) {
+//
+//}
+
+
+#define NUM_LABELS 32
+
+#define M_HISTORY_SIZE 128
+
+static Hmap* s_MeasurementStartTime;
+static Hmap* s_MeasurementHistory;
+
+
+
+static void measure_start(const char* label, size_t size) {
+    struct timespec ts;
+    int now;
+    if(!timespec_get(&ts, TIME_UTC)) {
+        now = INT_MAX; // failed
+    }
+    //static char buff[100];
+    //strftime(buff, sizeof buff, "%D %T", gmtime(&ts.tv_sec));
+    //printf("Current time: %s.%09ld UTC\n", buff, ts.tv_nsec);
+
+    now = ts.tv_nsec;
+    hmaps_store(s_MeasurementStartTime, label, size, now);
+}
+
+#define NS_TO_MS 1000000
+
+static void measure_end(const char* label) {
+    struct timespec ts;
+    if(!timespec_get(&ts, TIME_UTC)) {
+        return; // failed
+    }
+
+    if(label) {
+        LOG_INFO("[%s] elapsed (ms): %d", label, (ts.tv_nsec - start_ns) * NS_TO_MS);
+    } else {
+        LOG_INFO("elapsed (ms): %d", (ts.tv_nsec - start_ns) * NS_TO_MS);
+    }
+    
+    //static char buff[100];
+    //strftime(buff, sizeof buff, "%D %T", gmtime(&ts.tv_sec));
+    //printf("Current time: %s.%09ld UTC\n", buff, ts.tv_nsec);
+
+}
+
+#define M_START() _Mstart = measure_start()
+#define M_END(_Label) measure_end(_Mstart, _Label)
+
+
 static void gameLogic(float delta_time, bool check_any_input) {
     if (glfwGetKey(s_Window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
         glfwSetWindowShouldClose(s_Window, true);
@@ -456,6 +621,10 @@ static void gameLogic(float delta_time, bool check_any_input) {
     if (!was_any_input) {
       return;
     }
+
+    // TODO: move elsewhere
+    textureBuffer_fill(&s_Pov_display.tex_buf, BLACK);
+
 
     if (must_update_player_look_dir) {
         float rotSpeed = MOUSE_DELTA_X * delta_time;
@@ -502,10 +671,13 @@ static void gameLogic(float delta_time, bool check_any_input) {
     int pov_cols = s_Pov_display.tex_buf.width;
 
     float aspect = display_get_aspect_ratio(&s_Pov_display, s_Screen_resolution);
+    // TODO: precompute doesnt need to be in game loop
     float H = 2 * tanf(degToRad(s_Horizontal_fov / 2.f)) + plane_width;
     H /= aspect;
 
     float tile_height = TILE_WIDTH / H * 1.5f; // TODO: why does 1.5f work for walls? Experimental
+
+    float degrees_per_ray = s_Horizontal_fov / (pov_cols + 1);
     
     for (int i = 0; i < pov_cols; ++i) {
        
@@ -520,6 +692,9 @@ static void gameLogic(float delta_time, bool check_any_input) {
         double rayDirX = dirX + planeX * cameraX;
         double rayDirY = dirY + planeY * cameraX;
 
+
+
+#if 0
         // Draw floor and ceiling
         {
             // + 1 row because we want to get the angle when ray is in the middle of a pixel, not after the pixel
@@ -558,6 +733,7 @@ static void gameLogic(float delta_time, bool check_any_input) {
             draw_POV(i, y, pixel_mulf(floorcol, 1));
             }*/
         }
+#endif
 
 
         //printf("rayDir: %f, %f\n", rayDirX, rayDirY);
@@ -600,37 +776,31 @@ static void gameLogic(float delta_time, bool check_any_input) {
 
         int side = 0; //was a NS or a EW wall hit?
         //calculate step and initial sideDist
-        if (rayDirX < 0)
-        {
+        if (rayDirX < 0) {
           stepX = -1;
           sideDistX = (posX - mapX) * deltaDistX;
-        } else
-        {
+        } else {
           stepX = 1;
           sideDistX = (mapX + 1.0 - posX) * deltaDistX;
         }
-        if (rayDirY < 0)
-        {
+
+        if (rayDirY < 0) {
           stepY = -1;
           sideDistY = (posY - mapY) * deltaDistY;
-        } else
-        {
+        } else {
           stepY = 1;
           sideDistY = (mapY + 1.0 - posY) * deltaDistY;
         }
 
         int tile = 0;
         //perform DDA
-        while (tile == 0)
-        {
+        while (tile == 0) {
           //jump to next map square, either in x-direction, or in y-direction
-          if (sideDistX < sideDistY)
-          {
+          if (sideDistX < sideDistY) {
             sideDistX += deltaDistX;
             mapX += stepX;
             side = 0;
-          } else
-          {
+          } else {
             sideDistY += deltaDistY;
             mapY += stepY;
             side = 1;
@@ -685,9 +855,11 @@ static void gameLogic(float delta_time, bool check_any_input) {
 
         //float wall_height_scale = TILE_HEIGHT * tile_screen_scale / (1 + perpWallDist);
         //float wall_height_scale = TILE_HEIGHT / tile_screen_scale / perpWallDist;
-        
+        //int tile_height_rows = pov_rows * tile_height;
+        int tile_height_rows = pov_rows;
+
         //int wall_height_rows = pov_rows * wall_height_scale;
-        int wall_height_rows = pov_rows * tile_height / perpWallDist;
+        int wall_height_rows = tile_height_rows / perpWallDist;
         //wall_height_rows = min(wall_height_rows, pov_rows);
 
 
@@ -714,26 +886,15 @@ static void gameLogic(float delta_time, bool check_any_input) {
         wallX = fmod(wallX, TILE_WIDTH) / TILE_WIDTH;
 
         // Local X coordinate in the texture
-        int texX = wallX * TEX_WIDTH;
+        int wall_tex_x = wallX * TEX_WIDTH;
 
         if(
             side == 0 && rayDirX > 0 && 
             side == 1 && rayDirY < 0
         ) {
-            texX = TEX_WIDTH - texX - 1;
+            wall_tex_x = TEX_WIDTH - wall_tex_x - 1;
         }
 
-        
-
-        // Draw wall
-
-        /*textureBuffer_setColumn_color(
-            &s_Pov_display.tex_buf, 
-            i, 
-            max(half_r - half_h, 0), 
-            min(wall_height, pov_rows), 
-            pixel_mulf(wallcol, brightness)
-        );*/
 
         assert(tile > 0);
 
@@ -755,20 +916,68 @@ static void gameLogic(float delta_time, bool check_any_input) {
                 // Map to texture space
                 texY = (float)texY * step;
                 assert(texY >= 0 && texY < TEX_WIDTH);
-                Pixel wallcol = pixel_from_uint(get_texture_pixel(texture, texX, texY));
+                Pixel wallcol = pixel_from_uint(get_texture_pixel(texture, wall_tex_x, texY));
                 draw_POV(i, y, pixel_mulf(wallcol, brightness));
             }
         }
 
         if(pov_rows > wall_height_rows) {
-            for(int y = -(int)wall_pov_difference_half; y < pov_rows - (int)ceilf(-wall_pov_difference_half); ++y) {
+            // T_H / (i * sin(a))
+
+            //int tile_height_rows = pov_rows;
+
+
+            int wall_top = -(int)wall_pov_difference_half;
+            int wall_bottom = pov_rows - (int)ceilf(-wall_pov_difference_half);
+
+            // TODO: what if resolution can be uneven, will it break?
+            // % (pov_cols / 2) because we measure the !smallest! angle between ray and the view plane
+            float ray_angle = (180.f - s_Horizontal_fov) / 2.f + (i % (pov_cols / 2) + 1) * degrees_per_ray;
+
+#if 0
+            // Ceiling
+            // TODO: uneven wall height?
+            for(int y = 0; y < wall_top; ++y) {
+                // Height of the ceiling pixel on the screen (measured in pixels)
+                int screen_ceiling_height = tile_height_rows - y * 2;
+
+                // pwd = T_H / wall_height
+                // T_H / wall_height / sin(a)
+                float pwd = (float)tile_height_rows / screen_ceiling_height;
+                //float sample_pos_ray = pwd / sinf(ray_angle);
+                Vec2f ray_dir = (Vec2f){ rayDirX, rayDirY };
+                //Vec2f ray_dir_norm = vec2f_normalized(ray_dir);
+                Vec2f sample_pos_world = vec2f_add(
+                    player_world, 
+                    //vec2f_muls(ray_dir_norm, sample_pos_ray)
+                    vec2f_muls(ray_dir, pwd)
+                );
+
+                // Sample the selected repeating texture
+                int texX = fmod(sample_pos_world.x, TILE_WIDTH) / TILE_WIDTH * TEX_WIDTH;
+                int texY = fmod(sample_pos_world.y, TILE_WIDTH) / TILE_WIDTH * TEX_HEIGHT;
+
+                texX = texX < 0 ? TEX_WIDTH + texX : texX;
+                texY = texY > 0 ? TEX_HEIGHT - texY : texY;
+
+                Pixel color = pixel_from_uint(get_texture_pixel(2, texX, texY));
+
+                draw_POV(i, y, pixel_mulf(color, 1));
+            }
+#endif
+
+            for(int y = wall_top; y < wall_bottom; ++y) {
                 int texY = y + wall_pov_difference_half;
                 // Map to texture space
                 texY = (float)texY * step;
                 assert(texY >= 0 && texY < TEX_WIDTH);
-                Pixel wallcol = pixel_from_uint(get_texture_pixel(texture, texX, texY));
+                Pixel wallcol = pixel_from_uint(get_texture_pixel(texture, wall_tex_x, texY));
                 draw_POV(i, y, pixel_mulf(wallcol, brightness));
             }
+
+            // Floor
+            //for(int y = wall_bottom; y < pov_rows; ++y) {
+            //}
         }
 
 }
@@ -1041,6 +1250,7 @@ void update(double delta_time, bool update_check)
         s_Pov_display.tex_buf.updated_this_frame = false;
         s_Minimap_display.tex_buf.updated_this_frame = false;
     }
+
 
     gameLogic((float)delta_time, update_check);
 

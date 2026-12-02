@@ -70,16 +70,16 @@ void textureBuffer_init(TextureBuffer* tb) {
     memset(tb, 0, sizeof(TextureBuffer));
 }
 
-/*
+
 void textureBuffer_fill(TextureBuffer* tb, Pixel col) {
-    for (int h = 0; h < tb->height; ++h) {
-        for (int w = 0; w < tb->width; ++w) {
-            tb->data[w + h * tb->width] = col;
+    for (int w = 0; w < tb->width; ++w) {
+        for (int h = 0; h < tb->height; ++h) {
+            tb->data[w * tb->height + h] = col;
         }
     }
     tb->updated_this_frame = true;
 }
-*/
+
 
 /**
 * width and height must be multiple of 4
